@@ -1,0 +1,200 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTool(tool) {
+      return tool is string && tool in ['chat', 'translator', 'writer', 'learning', 'ideas', 'summarizer', 'rewriter', 'explainer'];
+    }
+
+    function isValidUiLanguage(lang) {
+      return lang is string && lang in ['en', 'ar', 'fr', 'es'];
+    }
+
+    function isValidResponseLanguage(lang) {
+      return lang is string && lang in ['auto', 'en', 'ar', 'fr', 'es', 'de', 'pt', 'it', 'tr', 'zh', 'ja', 'hi'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'uiLanguage', 'responseLanguage', 'autoDetect', 'theme', 'plan', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'uiLanguage', 'responseLanguage', 'autoDetect', 'theme', 'plan', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidUiLanguage(data.uiLanguage)
+        && isValidResponseLanguage(data.responseLanguage)
+        && data.autoDetect is bool
+        && data.theme is string && data.theme in ['dark', 'light']
+        && data.plan is string && data.plan == 'free'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'tool', 'language', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'tool', 'language', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isValidTool(data.tool)
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 16
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, userId, conversationId) {
+      return data.keys().hasAll(['ownerId', 'conversationId', 'role', 'content', 'language', 'tool', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'conversationId', 'role', 'content', 'language', 'tool', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.conversationId is string && data.conversationId == conversationId && isValidId(data.conversationId)
+        && data.role is string && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 32000
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 16
+        && isValidTool(data.tool)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDailyUsage(data, userId, dateKey) {
+      return data.keys().hasAll(['ownerId', 'dateKey', 'count', 'limit', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'dateKey', 'count', 'limit', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.dateKey is string && data.dateKey == dateKey && isValidDateKey(data.dateKey)
+        && data.count is int && data.count >= 0 && data.count <= 30
+        && data.limit is int && data.limit == 30
+        && data.updatedAt is timestamp;
+    }
+
+    // Startup connectivity check doc (non-PII health probe)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().plan == existing().plan
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'uiLanguage', 'responseLanguage', 'autoDetect', 'theme', 'updatedAt']);
+
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      match /conversations/{conversationId} {
+        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && isOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(conversationId)
+          && isOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'language', 'lastMessagePreview', 'messageCount', 'updatedAt']);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerified()
+            && isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isValidMessage(incoming(), userId, conversationId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId));
+
+          allow update: if false;
+
+          allow delete: if isVerified() && isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
+        }
+      }
+
+      match /usage/{dateKey} {
+        allow get: if isValidId(userId) && isValidDateKey(dateKey) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && isOwner(userId)
+          && isValidDailyUsage(incoming(), userId, dateKey)
+          && incoming().count >= 1 && incoming().count <= 1
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && isOwner(userId)
+          && isValidDailyUsage(incoming(), userId, dateKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().limit == existing().limit
+          && incoming().count == existing().count + 1
+          && incoming().count <= existing().limit
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

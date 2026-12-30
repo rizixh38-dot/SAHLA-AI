@@ -1,0 +1,6 @@
+{
+  "name": "SAHLA AI",
+  "description": "Your World. Your Language. Your AI. A multilingual AI assistant for chat, translation, writing, learning, ideas, summarizing, rewriting, and explaining.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
